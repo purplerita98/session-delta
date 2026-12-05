@@ -1,0 +1,13 @@
+﻿__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+*.delta-v*.json
+*.delta-journal*.json
+*.baseline-v*.json
+
+.idea/
+sessiondelta/.idea/
