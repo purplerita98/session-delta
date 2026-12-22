@@ -6,7 +6,7 @@ Nur der Zuwachs zählt: SessionDelta vergleicht zwei Hermes-Sitzungsexporte (JSO
 
 ## Wofür — für wen
 
-Sie exportieren eine Hermes-Sitzung fortlaufend und geben die Exporte zur technischen Prüfung an ein Modell weiter? Dann muss nicht jedes Mal der ganze Export mitwandern:
+Hermes-Sitzung fortlaufend exportieren und die Exporte zur technischen Prüfung an ein Modell weitergeben. Dann muss nicht jedes Mal der ganze Export mitwandern:
 
 - **Profil *Audit*** (Standard): fachlich relevante Nachrichten plus Tool-Aufrufe, IDs und Zustandsflags — das, was zur Prüfung gehört.
 - **Profil *Compact***: nur die sichtbare Unterhaltung (Sie und der Assistent) — für den schnellen Blick.
@@ -30,7 +30,7 @@ Alles läuft **lokal und deterministisch, ohne LLM**; zur Laufzeit braucht das P
 
 ![SessionDelta-Oberfläche: Dateiauswahl, Profilkarten, Zähler, Vorschau und Aktionsknöpfe](docs/gui-uebersicht.png)
 
-1. **Starten:** `SessionDelta-GUI.exe` öffnen. Die dunkle Oberfläche zeigt oben die Dateiauswahl, darunter die drei Profilkarten, dann die Zähler **neu / geändert / entfernt / gesamt**, ein Detailfeld und unten die Aktionszeile.
+1. **Starten:** `SessionDelta-GUI.exe` öffnen. Die Oberfläche zeigt oben die Dateiauswahl, darunter die drei Profilkarten, dann die Zähler **neu / geändert / entfernt / gesamt**, ein Detailfeld und unten die Aktionszeile.
 2. **Dateien wählen:** Über **Wählen** den **Basis-Export** (älterer Stand) und den **neuen Export** (aktueller Stand) auswählen. Wer nur den Basis-Export wählt, kürzt einen einzelnen Export (siehe [Einzelnen Export kürzen](#einzelnen-export-kürzen-ohne-vergleich)) — der Aktionsknopf heißt dann „Export kürzen“.
 3. **Profil wählen:** Auf eine Profilkarte klicken — *Full* (alles, byte-genau wie exportiert), *Audit* (relevant für die Prüfung, Technisches entfällt) oder *Compact* (nur sichtbare Nachrichten von Ihnen und dem Assistenten). Die Größen werden live berechnet.
 4. **Vorschau prüfen:** **Vorschau** klicken. Die Zählerzeile zeigt den Zuwachs (neu / geändert / entfernt / gesamt), das Detailfeld den Inhalt. Solange nichts berechnet ist, steht dort „Noch nichts berechnet.“.
