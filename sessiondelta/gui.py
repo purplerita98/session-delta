@@ -17,6 +17,7 @@ from tkinter import filedialog, ttk
 from .errors import SessionDeltaError
 from .pipeline import TOOL, VERSION, Options, analyze, apply
 from .schema import DEFAULT_PROFILE, PROFILES
+from .shrink import SHRINK_PROFILES, SHRINK_WARNING, shrink_apply, shrink_plan
 
 # --------------------------------------------------------------------------- #
 # Farben und Schriften - gedaempft, kein reines Weiss, wenig Blauanteil
@@ -147,6 +148,7 @@ class SessionDeltaApp:
         self.root = root
         self.plan = None
         self.result = None
+        self.shrink_obj = None
         self.last_render = ""
 
         root.title(f"{TOOL} {VERSION}")
@@ -171,7 +173,8 @@ class SessionDeltaApp:
         self._cards: dict[str, dict] = {}
         self._card_size: dict[str, tk.StringVar] = {c: tk.StringVar(value=" ") for c in PROFILE_ORDER}
         self._build()
-        self.profile_var.trace_add("write", lambda *_: self._sync_cards())
+        self.profile_var.trace_add("write", lambda *_: (self._sync_cards(), self._sync_action()))
+        self.new_var.trace_add("write", lambda *_: self._sync_action())
         self.update_var.trace_add("write", lambda *_: self._sync_action())
         self._sync_cards()
         self._sync_action()
@@ -316,9 +319,12 @@ class SessionDeltaApp:
                 self._paint(code, CARD, BORDER, TEXT, CARD)
 
     def _sync_action(self) -> None:
-        self.run_button.configure(
-            text="Delta erzeugen und Basis aktualisieren" if self.update_var.get()
-            else "Delta erzeugen (Basis unverändert)")
+        if not self.new_var.get().strip():
+            self.run_button.configure(text=f"Export kürzen (Profil {self.profile_var.get()})")
+        elif self.update_var.get():
+            self.run_button.configure(text="Delta erzeugen und Basis aktualisieren")
+        else:
+            self.run_button.configure(text="Delta erzeugen (Basis unverändert)")
 
     def select_profile(self, code: str) -> None:
         if code in PROFILES:
@@ -375,6 +381,8 @@ class SessionDeltaApp:
     def preview(self):
         baseline = self.baseline_var.get().strip().strip('"')
         new = self.new_var.get().strip().strip('"')
+        if baseline and not new:
+            return self._preview_shrink(Path(baseline))
         if not baseline or not new:
             self._render([("Bitte Basis-Export und neuen Export wählen.", "warn")])
             self._set_status("Dateien fehlen.")
@@ -447,6 +455,122 @@ class SessionDeltaApp:
         return lines
 
     # ------------------------------------------------------------------ #
+    # Einzel-Export kuerzen (zweites Feld leer)
+    # ------------------------------------------------------------------ #
+    def _preview_shrink(self, source: Path):
+        profile = self.profile_var.get()
+        if profile not in SHRINK_PROFILES:
+            self.plan = None
+            self.shrink_obj = None
+            self._reset_stats()
+            self._render([("Profil Full kürzt nichts.", "warn"),
+                          ("Zum Kürzen eines einzelnen Exports audit oder compact wählen.", "dim")])
+            self._set_status("Profil passt nicht zum Kürzen.")
+            return None
+        self._set_status("Analysiere Einzel-Export ...")
+        try:
+            sp = shrink_plan(source, profile)
+        except SessionDeltaError as exc:
+            self.plan = None
+            self.shrink_obj = None
+            self._reset_stats()
+            self._render([("Kürzen nicht möglich", "error"), ("", "dim"), (str(exc), "dim")])
+            self._set_status("Kürzen nicht möglich.")
+            self.open_button.configure(state="disabled")
+            return None
+        self.plan = None
+        self.shrink_obj = sp
+        self._apply_shrink_stats(sp)
+        self._render(self._shrink_details(sp))
+        self._set_status("Vorschau berechnet (Einzel-Export).")
+        return sp
+
+    def _apply_shrink_stats(self, sp) -> None:
+        self.stat_vars["added"].set(str(sp.messages_after))
+        self.stat_vars["changed"].set("-")
+        self.stat_vars["removed"].set(str(sp.dropped_messages))
+        self.stat_vars["total"].set(str(sp.messages_before))
+        self._stat_labels["added"].configure(fg=ACCENT)
+        self._stat_labels["changed"].configure(fg=TEXT_FAINT)
+        self._stat_labels["removed"].configure(fg=ERR if sp.dropped_messages else TEXT_FAINT)
+        for code in PROFILE_ORDER:
+            self._card_size[code].set(f"{_num(sp.sizes.get(code, 0))} B")
+        title = sp.out_doc.get("title") or sp.out_doc.get("session_id") or "unbekannte Sitzung"
+        self.info_var.set(
+            f"{title}  ·  Einzel-Export {sp.messages_before} → {sp.messages_after} Nachrichten  ·  "
+            f"Profil {sp.profile}")
+
+    def _shrink_details(self, sp) -> list[tuple[str, str]]:
+        return [
+            ("Einzel-Export kürzen (kein Vergleich)", "head"),
+            ("", "dim"),
+            (f"Quelle   {sp.source_path}", "dim"),
+            (f"Profil   {sp.profile}", "dim"),
+            ("", "dim"),
+            (f"{sp.messages_before} → {sp.messages_after} Nachrichten   "
+             f"{_num(sp.source_size)} B → {_num(len(sp.out_bytes))} B", "head"),
+            ("Das Original bleibt unverändert.", "dim"),
+            ("", "dim"),
+            (f"WARNUNG  {SHRINK_WARNING}", "warn"),
+        ]
+
+    def _confirm_shrink(self, sp) -> bool:
+        detail = (f"Quelle   {self._short_path(sp.source_path)}\n"
+                  f"Profil   {sp.profile}\n"
+                  f"Nachrichten {sp.messages_before} → {sp.messages_after}\n"
+                  f"Ordner   {self._short_path(sp.source_path.parent, keep=1)}")
+        return _Dialog(
+            self.root, "Einzel-Export kürzen?",
+            f"{SHRINK_WARNING}\nDas Original bleibt unverändert und wird nicht ersetzt.",
+            detail=detail, confirm="Export kürzen", cancel="Abbrechen",
+            kind="warning").result
+
+    def _execute_shrink(self, source: Path, confirm: bool = True):
+        profile = self.profile_var.get()
+        self._set_status("Kürze Einzel-Export ...")
+        try:
+            sp = shrink_plan(source, profile)
+        except SessionDeltaError as exc:
+            self._render([("Kürzen nicht möglich", "error"), ("", "dim"), (str(exc), "dim")])
+            self._alert("Kürzen nicht möglich", str(exc))
+            self._set_status("Kürzen nicht möglich.")
+            return None
+        self.plan = None
+        self.shrink_obj = sp
+        self._apply_shrink_stats(sp)
+        if confirm and not self._confirm_shrink(sp):
+            self._render(self._shrink_details(sp) + [("", "dim"),
+                                                     ("Abgebrochen - nichts geschrieben.", "warn")])
+            self._set_status("Abgebrochen.")
+            return None
+        try:
+            result = shrink_apply(sp)
+        except SessionDeltaError as exc:
+            self._render([("Schreiben fehlgeschlagen", "error"), ("", "dim"), (str(exc), "dim")])
+            self._alert("Schreiben fehlgeschlagen", str(exc))
+            self._set_status("Fehlgeschlagen.")
+            return None
+        self.result = result
+        self._render(self._shrink_result_lines(result))
+        self._set_status(f"Fertig: {sp.messages_after} Nachrichten (Profil {sp.profile}).")
+        self.open_button.configure(state="normal")
+        return result
+
+    def _shrink_result_lines(self, result) -> list[tuple[str, str]]:
+        sp = result.plan
+        lines = [("Fertig - Einzel-Export gekürzt.", "ok"), ("", "dim"),
+                 (f"Export   {result.out_path}", "dim"),
+                 (f"Profil   {sp.profile}   verifiziert: {', '.join(result.verified) or '-'}", "dim"),
+                 ("", "dim"),
+                 (f"{sp.messages_before} → {sp.messages_after} Nachrichten   "
+                  f"{_num(sp.source_size)} B → {_num(len(sp.out_bytes))} B", "head"),
+                 ("Original unverändert.", "ok"),
+                 ("· " + SHRINK_WARNING, "warn")]
+        if result.reused:
+            lines.append(("Vorhandener gekürzter Export wiederverwendet, nichts überschrieben.", "dim"))
+        return lines
+
+    # ------------------------------------------------------------------ #
     # Ausfuehren
     # ------------------------------------------------------------------ #
     @staticmethod
@@ -474,6 +598,8 @@ class SessionDeltaApp:
     def execute(self, confirm: bool = True):
         baseline = self.baseline_var.get().strip().strip('"')
         new = self.new_var.get().strip().strip('"')
+        if baseline and not new:
+            return self._execute_shrink(Path(baseline), confirm)
         if not baseline or not new:
             self._render([("Bitte Basis-Export und neuen Export wählen.", "warn")])
             return None
@@ -538,7 +664,10 @@ class SessionDeltaApp:
 
     def open_folder(self) -> None:
         target = None
-        if self.result and self.result.delta_path:
+        out = getattr(self.result, "out_path", None) if self.result is not None else None
+        if out:
+            target = out.parent
+        elif self.result and self.result.delta_path:
             target = self.result.delta_path.parent
         elif self.plan and self.plan.delta_path:
             target = self.plan.delta_path.parent
@@ -572,6 +701,9 @@ def main() -> int:
     if len(sys.argv) >= 3:
         app.baseline_var.set(sys.argv[1])
         app.new_var.set(sys.argv[2])
+        app.preview()
+    elif len(sys.argv) == 2:
+        app.baseline_var.set(sys.argv[1])
         app.preview()
     root.mainloop()
     return 0

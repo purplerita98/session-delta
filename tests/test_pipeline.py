@@ -358,5 +358,52 @@ class TestTextAndCli(Case):
         self.assertTrue(self.baseline.exists())
 
 
+class TestPathIndependence(Case):
+    """Das Delta haengt nur vom Inhalt der gelesenen Dateien ab, nicht von Ablage oder Namen."""
+
+    def test_delta_document_contains_no_paths(self):
+        plan, _result = self.make(H.convo(10), H.convo(12))
+        delta = json.loads(plan.delta_path.read_text(encoding="utf-8"))
+        self.assertNotIn("file", delta["delta"]["baseline"])
+        self.assertNotIn("file", delta["delta"]["new_export"])
+        self.assertEqual(delta["delta"]["baseline"]["sha256"], plan.baseline_sha)
+        self.assertEqual(delta["delta"]["new_export"]["sha256"], plan.new_sha)
+        self.assertNotIn(str(self.tmp), json.dumps(delta, ensure_ascii=False))
+
+    def test_same_content_at_other_path_gives_same_delta_payload(self):
+        plan1, _result = self.make(H.convo(10), H.convo(12), update_baseline=False)
+        other = self.tmp / "woanders"
+        other.mkdir()
+        base2 = H.write(other / "ganz_anders.json", H.export(H.convo(10)))
+        new2 = H.write(other / "egal.json", H.export(H.convo(12)))
+        plan2 = analyze(base2, new2, Options(update_baseline=False))
+        self.assertEqual(plan2.fingerprint, plan1.fingerprint)
+        self.assertEqual(pipeline.payload_fingerprint(plan2.delta_doc),
+                         pipeline.payload_fingerprint(plan1.delta_doc))
+
+    def test_existing_delta_reused_regardless_of_name_and_path(self):
+        plan1, _result = self.make(H.convo(10), H.convo(12), update_baseline=False)
+        fremd = self.basis_dir / "fremd.delta-v001.json"
+        fremd.write_bytes(plan1.delta_path.read_bytes())
+        plan1.delta_path.unlink()
+        plan2 = analyze(self.baseline, self.new_dir / "export.json", Options())
+        result2 = apply(plan2)
+        self.assertTrue(result2.reused_delta)
+        self.assertEqual(result2.delta_path, fremd)
+        self.assertTrue(result2.baseline_updated)
+        self.assertEqual(self.deltas(), [])
+
+    def test_legacy_delta_with_file_fields_stays_reusable(self):
+        plan1, _result = self.make(H.convo(10), H.convo(12), update_baseline=False)
+        legacy = json.loads(plan1.delta_path.read_text(encoding="utf-8"))
+        legacy["delta"]["baseline"]["file"] = "D:\\alt\\session.json"
+        legacy["delta"]["new_export"]["file"] = "C:\\Users\\x\\Downloads\\export.json"
+        plan1.delta_path.write_text(json.dumps(legacy, ensure_ascii=False, indent=2) + "\n",
+                                    encoding="utf-8")
+        plan2, result2 = self.make(H.convo(10), H.convo(12), rewrite_baseline=False)
+        self.assertTrue(result2.reused_delta)
+        self.assertTrue(result2.baseline_updated)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

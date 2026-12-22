@@ -11,18 +11,24 @@ import json
 import shutil
 import tempfile
 import unittest
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import helpers as H
-from sessiondelta import fsio
+from sessiondelta import compare, fsio
 from sessiondelta.pipeline import Options, analyze, apply
 
 
 def discover_pairs(limit: int = 20):
-    """Alle Paare (aelterer Export, spaeterer Export) je Sitzung."""
+    """Alle Paare (aelterer Export, spaeterer Export) je Sitzung.
+
+    Zwei Dateien mit identischem exported_at sind derselbe Export unter zwei
+    Namen; sie zaehlen einmal und bilden kein Paar.
+    """
     by_session = defaultdict(list)
-    artifacts = (".delta-v", ".baseline-v", ".delta-journal", ".delta-lock")
+    artifacts = (".delta-v", ".baseline-v", ".delta-journal", ".delta-lock", ".audit-v", ".compact-v")
+    if H.REAL_DIR is None:
+        return [], []
     for file_name in sorted(glob.glob(str(H.REAL_DIR / "*.json"))):
         if any(marker in Path(file_name).name for marker in artifacts):
             continue
@@ -32,14 +38,19 @@ def discover_pairs(limit: int = 20):
     chains = []
     for session_id, items in by_session.items():
         items.sort()
-        chains.append(items)
-        for first, second in zip(items, items[1:]):
+        runs = []
+        for item in items:
+            if not runs or item[0] != runs[-1][0]:
+                runs.append(item)
+        chains.append(runs)
+        for first, second in zip(runs, runs[1:]):
             pairs.append((session_id, first, second))
     pairs.sort(key=lambda item: (item[1][0], item[2][0]))
     return pairs[:limit], chains
 
 
-@unittest.skipUnless(H.REAL_DIR.is_dir(), "keine echten Exporte vorhanden")
+@unittest.skipUnless(H.REAL_DIR is not None and H.REAL_DIR.is_dir(),
+                     "SESSIONDELTA_REAL_DIR nicht gesetzt oder kein Ordner")
 class TestRealPairs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -71,23 +82,45 @@ class TestRealPairs(unittest.TestCase):
         self.assertTrue(delta_file.is_file())
         delta = json.loads(delta_file.read_text(encoding="utf-8"))
 
-        # Nur Neues im Delta: keine Nachricht, die es in der Basis schon gab.
-        old_ids = {m["id"] for m in before["messages"]}
-        new_ids = [m["id"] for m in delta["messages"]]
-        self.assertFalse(old_ids.intersection(new_ids),
-                         "Delta enthaelt Nachrichten, die schon in der Basis waren")
-        self.assertEqual(len(new_ids), len(set(new_ids)))
+        # Schluessel des Vergleichs (SPEC §2): id, message_uid, ... oder Inhalts-Hash.
+        mode = plan.comparison.key_mode
+        delta_keys = self._key_counts(delta["messages"], mode)
+        old_keys = self._key_counts(before["messages"], mode)
+        new_keys = self._key_counts(after["messages"], mode)
+        expected_new = new_keys - old_keys
 
-        expected_new = {m["id"] for m in after["messages"]} - old_ids
+        # Nur Neues im Delta: kein Schluessel, den es in der Basis schon gab.
+        if mode != "content":
+            self.assertFalse(set(old_keys) & set(delta_keys),
+                             "Delta enthaelt Nachrichten, die schon in der Basis waren")
         if profile == "audit":
-            self.assertEqual(set(new_ids), expected_new)
-        self.assertEqual(result.counts["added"], len(expected_new))
+            self.assertEqual(delta_keys, expected_new)
+        self.assertEqual(result.counts["added"], sum(expected_new.values()))
 
         self.assertEqual(delta["delta"]["baseline"]["messages"], len(before["messages"]))
         self.assertEqual(delta["delta"]["new_export"]["messages"], len(after["messages"]))
-        self.assertEqual(delta["delta"]["key_mode"], "id")
+        self.assertEqual(delta["delta"]["key_mode"], mode)
+        self.assertEqual(delta["delta"]["identity"]["key_mode"], mode)
+        if mode == "message_uid":
+            # SPEC §2: die abweichende id geht mit alt/neu ins Delta - als
+            # Zustandsaenderung oder, wenn zugleich Inhalt wechselt, als Inhaltsaenderung.
+            self.assertTrue(delta["delta"]["identity"]["id_unstable"])
+            id_changes = delta["delta"]["identity"]["id_changes"]
+            self.assertGreater(id_changes, 0)
+            meta_id = [e for e in delta["metadata_changed_messages"] if "id" in e["fields"]]
+            changed_id = [e for e in delta["changed_messages"] if "id" in e["changed_fields"]]
+            for entry in meta_id:
+                self.assertNotEqual(entry["fields"]["id"]["old"], entry["fields"]["id"]["new"])
+            self.assertGreater(len(meta_id), 0, "keine id-Aenderung als Zustandsaenderung uebertragen")
+            self.assertEqual(len(meta_id) + len(changed_id), id_changes)
         self.assertTrue(result.verified)
         return plan, result, delta, baseline, after, before_sha
+
+    @staticmethod
+    def _key_counts(messages, mode):
+        if mode == "content":
+            return Counter(compare.content_signature(m) for m in messages)
+        return Counter(str(m.get(mode)) for m in messages)
 
     def test_all_pairs(self):
         self.assertGreaterEqual(len(self.pairs), 2, "mindestens zwei echte Paare erwartet")

@@ -12,6 +12,17 @@ from . import fsio
 from .errors import SessionDeltaError
 from .pipeline import TOOL, VERSION, Options, analyze, apply
 from .schema import DEFAULT_PROFILE, PROFILES, describe_profiles
+from .shrink import SHRINK_PROFILES, SHRINK_WARNING, shrink_export
+
+# Optionen, die nur fuer den Vergleich zweier Exporte gelten.
+_COMPARE_ONLY = (
+    ("--text", "text"),
+    ("--no-baseline-update", "no_baseline_update"),
+    ("--first-run", "first_run"),
+    ("--allow-shrink", "allow_shrink"),
+    ("--force-session", "force_session"),
+    ("--force-baseline", "force_baseline"),
+)
 
 
 def _human(result) -> str:
@@ -47,6 +58,70 @@ def _human(result) -> str:
     for warning in plan.warnings:
         lines.append(f"  HINWEIS      : {warning}")
     return "\n".join(lines)
+
+
+def _human_shrink(result) -> str:
+    plan = result.plan
+    lines = [f"{TOOL} {VERSION} - Einzel-Export gekuerzt (Profil {plan.profile})"]
+    lines.append(f"  Quelle       : {plan.source_path}  ({plan.messages_before} Nachrichten, {plan.source_size} B)")
+    suffix = " (bereits vorhanden, wiederverwendet)" if result.reused else ""
+    lines.append(f"  Export       : {result.out_path}  ({plan.messages_after} Nachrichten, "
+                 f"{len(plan.out_bytes)} B){suffix}")
+    lines.append(f"  Entfernt     : {plan.dropped_messages} Nachrichten")
+    lines.append(f"  Verifiziert  : {', '.join(result.verified) or '-'}")
+    for warning in result.warnings:
+        lines.append(f"  HINWEIS      : {warning}")
+    return "\n".join(lines)
+
+
+def _json_shrink_out(result) -> str:
+    plan = result.plan
+    payload = {
+        "tool": TOOL,
+        "version": VERSION,
+        "mode": "shrink",
+        "profile": plan.profile,
+        "source": str(plan.source_path),
+        "source_sha256": plan.source_sha,
+        "out": str(result.out_path),
+        "reused": result.reused,
+        "messages_before": plan.messages_before,
+        "messages_after": plan.messages_after,
+        "dropped_messages": plan.dropped_messages,
+        "sizes": {"source": plan.source_size, "out": len(plan.out_bytes)},
+        "warning": plan.warnings[0] if plan.warnings else None,
+        "warnings": plan.warnings,
+        "verified": result.verified,
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _run_shrink(args, parser) -> int:
+    """Genau ein Export angegeben: diesen kuerzen (audit/compact), kein Delta."""
+    if args.profile not in SHRINK_PROFILES:
+        print(f"FEHLER: Profil '{args.profile}' kuerzt nicht. Zum Kuerzen erlaubt: "
+              f"{', '.join(SHRINK_PROFILES)}.", file=sys.stderr)
+        return 2
+    conflicting = [flag for flag, attr in _COMPARE_ONLY if getattr(args, attr)]
+    if conflicting:
+        print(f"FEHLER: {', '.join(conflicting)} gilt nur fuer den Vergleich zweier Exporte "
+              "(nicht fuer das Kuerzen eines einzelnen Exports).", file=sys.stderr)
+        return 2
+    try:
+        result = shrink_export(Path(args.alt).expanduser(), args.profile,
+                               out=Path(args.out).expanduser() if args.out else None)
+    except SessionDeltaError as exc:
+        print(f"\nFEHLER: {exc}", file=sys.stderr)
+        return exc.exit_code
+    except OSError as exc:
+        print(f"\nFEHLER beim Dateizugriff: {exc}", file=sys.stderr)
+        return 5
+    print(f"WARNUNG: {SHRINK_WARNING}", file=sys.stderr)
+    if args.json:
+        print(_json_shrink_out(result))
+    elif not args.quiet:
+        print(_human_shrink(result))
+    return 0
 
 
 def _json_out(result) -> str:
@@ -87,13 +162,16 @@ def ask(question: str, default: str | None = None) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="SessionDelta",
-        description="Vergleicht zwei Sitzungsexporte und schreibt nur den Zuwachs heraus.",
+        description="Vergleicht zwei Sitzungsexporte und schreibt nur den Zuwachs heraus. "
+                    "Mit nur einem Export wird dieser gekuerzt (Profil audit oder compact, kein Delta).",
     )
-    parser.add_argument("alt", nargs="?", help="Basis-Export (aeltere Datei)")
-    parser.add_argument("neu", nargs="?", help="neuer Export (enthaelt die Basis)")
+    parser.add_argument("alt", nargs="?",
+                        help="Basis-Export (aeltere Datei); allein angegeben: der zu kuerzende Export")
+    parser.add_argument("neu", nargs="?",
+                        help="neuer Export (enthaelt die Basis); fehlt er, wird der erste gekuerzt")
     parser.add_argument("--profile", choices=PROFILES, default=DEFAULT_PROFILE,
-                        help=f"Ausgabeprofil (Standard: {DEFAULT_PROFILE})")
-    parser.add_argument("--out", help="Zieldatei fuer das Delta (darf nicht existieren)")
+                        help=f"Ausgabeprofil (Standard: {DEFAULT_PROFILE}); beim Kuerzen audit oder compact")
+    parser.add_argument("--out", help="Zieldatei fuer das Delta bzw. den gekuerzten Export (darf nicht existieren)")
     parser.add_argument("--text", nargs="?", const="__auto__", default=None,
                         help="zusaetzlich lesbares Markdown (ohne Wert: neben dem Delta)")
     parser.add_argument("--no-baseline-update", action="store_true",
@@ -149,13 +227,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  Ergebnis   : {report.message}")
         return 0
 
-    if not args.alt or not args.neu:
+    if args.alt and not args.neu:
+        return _run_shrink(args, parser)
+
+    if not args.alt:
         if not sys.stdin or not sys.stdin.isatty():
             parser.print_help()
             return 2
         print(f"{TOOL} {VERSION}\n")
-        args.alt = args.alt or ask("Basis-Export (alte Datei)")
-        args.neu = args.neu or ask("Neuer Export")
+        args.alt = ask("Basis-Export (alte Datei)")
+        if not args.neu:
+            args.neu = ask("Neuer Export")
 
     options = Options(
         profile=args.profile,

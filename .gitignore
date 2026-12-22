@@ -1,13 +1,25 @@
-﻿__pycache__/
+# Python
+__pycache__/
 *.py[cod]
 *.egg-info/
-build/
-dist/
 .pytest_cache/
 .coverage
+.venv/
+venv/
+
+# Build und PyInstaller
+build/
+dist/
+
+# Laufzeitdateien und Produkte von SessionDelta (neben den Exporten)
 *.delta-v*.json
 *.delta-journal*.json
 *.baseline-v*.json
+*.audit-v*.json
+*.compact-v*.json
+*.delta-lock
+reports/profile-sizing.json
 
+# Editor / IDE
 .idea/
-sessiondelta/.idea/
+.vscode/

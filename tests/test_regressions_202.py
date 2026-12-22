@@ -15,7 +15,7 @@ from sessiondelta.pipeline import Options, analyze, apply
 from sessiondelta.schema import codex_items_are_encrypted, project_message
 
 PLACEHOLDERS = [
-    ("[read_file] read D:/Open-Webui/x.py from line 1 (14,963 chars)", "read_file",
+    ("[read_file] read D:/projekt/x.py from line 1 (14,963 chars)", "read_file",
      "[read_file] read D:/pfad/datei.py from line 1 (14,963 chars)"),
     ("[execute_code] `import os` (1 lines output)", "execute_code",
      "[execute_code] `print(1)` (1 lines output)"),
@@ -213,12 +213,12 @@ class TestRedundancy(Case):
 
 class TestVersion(Case):
     def test_uniform_version(self):
-        self.assertEqual(pipeline.VERSION, "2.0.2")
+        self.assertEqual(pipeline.VERSION, "2.1.0")
         H.write(self.baseline, H.export(H.convo(3)))
         new_path = self.write_new(H.convo(5))
         apply(analyze(self.baseline, new_path, Options()))
         doc = self.delta()
-        self.assertIn("2.0.2", doc["delta"]["tool"])
+        self.assertIn("2.1.0", doc["delta"]["tool"])
 
 
 if __name__ == "__main__":

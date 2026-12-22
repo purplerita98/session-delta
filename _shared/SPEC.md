@@ -1,6 +1,6 @@
-# SessionDelta 2.0.2 — Spezifikation
+# SessionDelta 2.1.0 — Spezifikation
 
-Diese Datei beschreibt exakt, was das Programm prüft, wie es vergleicht, wie es schreibt und welche Felder in welchem Profil erhalten bleiben. Feldzahlen sind an 99 echten Exporten aus `D:\Open-Webui\session reports` gemessen (6 519 Nachrichten).
+Diese Datei beschreibt exakt, was das Programm prüft, wie es vergleicht, wie es schreibt und welche Felder in welchem Profil erhalten bleiben. Feldzahlen sind an 99 echten Hermes-Exporten gemessen (6 519 Nachrichten).
 
 ## 1. Erwartetes Exportschema
 
@@ -88,13 +88,13 @@ Eine solche Ersetzung wird als `changed` mit `reason: "tool_output_replaced_by_m
   "exported_at": "…", "session_id": "…", "title": "…",
   "message_count": 264,
   "delta": {
-    "tool": "SessionDelta 2.0.2",
+    "tool": "SessionDelta 2.1.0",
     "generated_at": "…",
     "fingerprint": "sha256:…",
     "key_mode": "id",
     "identity": {"key_mode": "id", "id_unstable": false, "id_changes": 0, "identity_conflict": false},
-    "baseline":   {"file": "…", "sha256": "…", "exists": true, "messages": 46, "exported_at": "…"},
-    "new_export": {"file": "…", "sha256": "…", "messages": 310, "exported_at": "…"},
+    "baseline":   {"sha256": "…", "exists": true, "messages": 46, "exported_at": "…"},
+    "new_export": {"sha256": "…", "messages": 310, "exported_at": "…"},
     "counts": {"added": 264, "changed": 5, "removed": 0, "metadata_changed": 0,
                "unchanged": 41, "included": 264},
     "compaction_detected": false,
@@ -114,7 +114,9 @@ Eine solche Ersetzung wird als `changed` mit `reason: "tool_output_replaced_by_m
 }
 ```
 
-`counts.included` ist die Zahl der tatsächlich ausgelieferten Nachrichten; bei `compact` ist sie kleiner als `added`. Der `fingerprint` deckt Schema, Tool-Version, Profil, beide Datei-Hashes, Zähler und Schlüssel ab — er dient der **Wiedererkennung**, nicht als Integritätsnachweis (siehe Abschnitt 8).
+`counts.included` ist die Zahl der tatsächlich ausgelieferten Nachrichten; bei `compact` ist sie kleiner als `added`. Der `fingerprint` deckt Schema, Tool-Version, Profil, beide Datei-Hashes, Zähler und Schlüssel ab — er dient der **Wiedererkennung**, nicht als Integritätsnachweis (siehe Abschnitt 9).
+
+**Pfadunabhängigkeit.** Pfade und Dateinamen der Eingaben stehen nicht im Delta; die Zuordnung läuft allein über `sha256`, `messages` und `exported_at`. Dasselbe Paar liefert damit an jedem Ort und unter jedem Namen dasselbe Delta (nur `generated_at` wechselt). Altdeltas mit `file`-Feld bleiben wiederverwendbar: `file` zählt nicht zum Payload.
 
 ## 6. Profile — exakte Feldregeln
 
@@ -153,7 +155,24 @@ Nur `id`, `role`, `timestamp`, `content`; ausschließlich Rollen `user`/`assista
 
 Bezogen auf den vollständigen neuen Export (8 898 678 B): Audit 47,0 %, Compact 4,3 %.
 
-## 7. Pfade und Namen
+## 7. Einzel-Export kürzen (ohne zweiten Export)
+
+Ein Export allein lässt sich nach denselben Profilregeln wie das Delta kürzen — `full > audit > compact` mit nur einer Datei. Es entsteht **kein Delta** und **kein Vergleich**: die vorliegende Datei wird gekürzt, die Originaldatei bleibt unangetastet (nie geschrieben; SHA-256 vor und nach dem Schreiben geprüft).
+
+| Schritt | Regel |
+|---|---|
+| Eingabe | ein gültiger Export (kein Delta-Dokument); Profile `audit` oder `compact`; `full` kürzt nichts → Fehler (Exit 2) |
+| Nachrichten | Projektion je Nachricht wie Abschnitt 6: `audit` behält alle Nachrichten und entfernt nur belegbar Leeres; `compact` behält nur sichtbare user-/assistant-Nachrichten mit Inhalt |
+| Kopf | alle übrigen Top-Level-Felder der Quelle bleiben (`exported_at`, `session_id`, `title`, `session`, …); `message_count` = Anzahl der Nachrichten nach der Kürzung |
+| Herkunft | `"profile": <zielprofil>` und `"derived_from": {"kind": "shrunk-export", "source_sha256": "…", "note": "Gekuerzter Einzel-Export, kein Delta; die Quelle bleibt unveraendert."}` — kein Pfad, kein Dateiname |
+| Name | `<stem>.<profil>-vNNN.json` im Ordner der Quelle (`session.audit-v001.json`, `session.compact-v001.json`) — **kein** `delta` im Namen. Ein eigener Versions-Tag der Quelle wird nicht mitgeschleppt: `session.audit-v001.json` mit `compact` ergibt `session.compact-v001.json` |
+| kein Überschreiben | exklusiv angelegt (`O_CREAT|O_EXCL`), vorhandene Namen nie ersetzt; ein vorhandener Export mit identischem Inhalt (byte-gleich) wird wiederverwendet |
+| Warnung | bei jedem Lauf: „Einzel-Export ohne zweiten Export: es wird nur die vorliegende Datei gekürzt (kein Vergleich, kein Delta). Die Originaldatei bleibt unverändert.“ (CLI auf stderr, GUI im Bestätigungsdialog) |
+| Verifikation | nach dem Schreiben: Bytes, JSON, Schema (Abschnitt 1), `profile`, `message_count`, Quell-Hash unverändert |
+| nicht verwendet | Sperre, Journal, Sicherung, Basisersetzung — nichts davon greift, weil keine bestehende Datei verändert wird |
+| Zielname | `--out PFAD` nur für eine nicht existierende Datei; Kollision mit der Quelle = Abbruch |
+
+## 8. Pfade und Namen
 
 | Rolle | Regel |
 |---|---|
@@ -162,11 +181,14 @@ Bezogen auf den vollständigen neuen Export (8 898 678 B): Audit 47,0 %, Compact
 | Sicherung | `<basisstem>.baseline-vNNN.json`, nie überschrieben |
 | Journal | `<basisstem>.delta-journal.json`, nur während einer Transaktion |
 | Sperre | `<basisstem>.delta-lock`, Betriebssystem-Sperre auf Byte 0 |
+| Gekürzter Export | `<stem>.audit-vNNN.json` / `<stem>.compact-vNNN.json`, exklusiv wie das Delta, nie überschrieben (Abschnitt 7) |
 | Temp | `tempfile.mkstemp` im Zielverzeichnis, danach `os.replace` |
 
 Alle sechs Pfade werden vor jedem Schreiben paarweise verglichen (normierter Absolutpfad und `os.path.samefile`, unter Windows case-insensitiv).
 
-## 8. Transaktion
+Bei der Wiederverwendung entscheidet der Fingerprint, nicht der Name: Ein vorhandenes `*.delta-vNNN.json` im Ordner der Basis mit gleichem Fingerprint wird übernommen, auch wenn die Basisdatei umbenannt wurde.
+
+## 9. Transaktion
 
 | Zustand | Bedeutung |
 |---|---|
@@ -183,7 +205,7 @@ Ablauf in `apply()`:
 2. Eingaben prüfen (Existenz, SHA-256 von Basis und neuem Export)
 3. Journal anlegen
 4. Delta schreiben (exklusiv) oder vorhandenes wiederverwenden
-5. **Payload-Vergleich** bei Wiederverwendung: das vorhandene Dokument wird ohne `generated_at` und ohne den Laufzeitblock `baseline_update` mit dem neu berechneten verglichen. Weicht es ab — etwa weil jemand Nachrichteninhalte geändert hat — wird abgebrochen, auch wenn der Fingerprint gleich ist
+5. **Payload-Vergleich** bei Wiederverwendung: das vorhandene Dokument wird ohne `generated_at`, ohne den Laufzeitblock `baseline_update` und ohne Pfadfeld `file` (Altdeltas) mit dem neu berechneten verglichen. Weicht es ab — etwa weil jemand Nachrichteninhalte geändert hat — wird abgebrochen, auch wenn der Fingerprint gleich ist
 6. Delta zurücklesen: Bytes, Schema, Fingerprint, Zähler
 7. Textausgabe schreiben und prüfen
 8. **Eingaben erneut prüfen** (unmittelbar vor der Übernahme)
@@ -191,7 +213,7 @@ Ablauf in `apply()`:
 
 Scheitert ein Schritt, bleibt das Journal mit Fehlertext stehen. Der nächste Lauf verweigert die Arbeit, bis `--recover` gelaufen ist. `--recover` spielt die Sicherung nur zurück, wenn ihr Hash dem dokumentierten Stand **vor** der Transaktion entspricht.
 
-## 9. Wann die Basis ersetzt wird
+## 10. Wann die Basis ersetzt wird
 
 Ersetzt wird nur, wenn **alle** Bedingungen erfüllt sind:
 
@@ -206,7 +228,7 @@ Ersetzt wird nur, wenn **alle** Bedingungen erfüllt sind:
 
 Andernfalls wird das Delta trotzdem geschrieben, die Basis bleibt unverändert, `baseline_update.allowed` steht auf `false`, und die CLI endet mit Code 3.
 
-## 10. Grenzen
+## 11. Grenzen
 
 - Kein Textdiff innerhalb einer Nachricht: `changed_messages` liefert vorher/nachher vollständig.
 - Nur `messages`-Listen; ChatGPT-Archive mit `mapping`-Baum werden nicht gelesen.

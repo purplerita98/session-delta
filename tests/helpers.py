@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -11,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-REAL_DIR = Path(os.environ.get("SESSIONDELTA_REAL_DIR", r"D:/Open-Webui/session reports"))
+# Echte Exporte haben keinen Standardordner: nur ausdruecklich per SESSIONDELTA_REAL_DIR
+# genannt (sonst ist REAL_DIR None und test_real_pairs.py wird uebersprungen).
+REAL_DIR = Path(os.environ["SESSIONDELTA_REAL_DIR"]) if os.environ.get("SESSIONDELTA_REAL_DIR") else None
 
 
 def uid(seed: str) -> str:

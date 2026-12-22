@@ -29,7 +29,7 @@ from .schema import (DEFAULT_PROFILE, PROFILE_DOC, PROFILES, compact_filter,
                      empty_field_names, project_message, validate_export)
 
 TOOL = "SessionDelta"
-VERSION = "2.0.2"
+VERSION = "2.1.0"
 DELTA_SCHEMA = "sessiondelta/delta-v2"
 VOLATILE_META = ("generated_at", "baseline_update")
 
@@ -246,7 +246,7 @@ def analyze(baseline_path: Path, new_path: Path, options: Options) -> Plan:
             raise InputError(f"Zieldatei existiert bereits und wird nicht ueberschrieben: {options.out}")
         delta_path = options.out
     else:
-        existing = fsio.find_by_fingerprint(delta_dir, baseline_path.stem, "delta", plan.fingerprint)
+        existing = fsio.find_by_fingerprint(delta_dir, "delta", plan.fingerprint)
         delta_path = existing if existing is not None else fsio.next_versioned_path(
             delta_dir, baseline_path.stem, "delta")[0]
 
@@ -369,14 +369,12 @@ def build_delta_doc(plan: Plan, profile: str | None = None) -> dict:
         "key_mode": comparison.key_mode,
         "fingerprint": fingerprint,
         "baseline": {
-            "file": str(plan.baseline_path.resolve()),
             "sha256": plan.baseline_sha,
             "exists": plan.baseline_exists,
             "messages": len(plan.old_msgs),
             "exported_at": plan.old_doc.get("exported_at"),
         },
         "new_export": {
-            "file": str(plan.new_path.resolve()),
             "sha256": plan.new_sha,
             "messages": len(plan.new_msgs),
             "exported_at": plan.new_doc.get("exported_at"),
@@ -491,12 +489,22 @@ def _render_messages(messages: list[dict], profile: str) -> list[str]:
 # Verifikation
 # --------------------------------------------------------------------------- #
 def payload_fingerprint(doc: dict) -> str:
-    """Semantischer Inhalt ohne fluechtige Felder (generated_at)."""
+    """Semantischer Inhalt ohne fluechtige Felder (generated_at) und ohne Pfadangaben.
+
+    Pfade und Dateinamen der Eingaben zaehlen nicht zum Inhalt: dasselbe Paar
+    ergibt an jedem Ort dasselbe Delta. Altdeltas (<= 2.0.2) tragen noch ein
+    `file`-Feld; es wird fuer den Vergleich ignoriert, damit sie wiederverwendbar
+    bleiben.
+    """
     clone = json.loads(json.dumps(doc, ensure_ascii=False, default=str))
     meta = clone.get("delta")
     if isinstance(meta, dict):
         for name in VOLATILE_META:
             meta.pop(name, None)  # Laufzeitangaben, keine Inhaltsaussage
+        for section in ("baseline", "new_export"):
+            part = meta.get(section)
+            if isinstance(part, dict):
+                part.pop("file", None)
     return hashlib.sha256(json.dumps(clone, sort_keys=True, ensure_ascii=False)
                           .encode("utf-8")).hexdigest()
 

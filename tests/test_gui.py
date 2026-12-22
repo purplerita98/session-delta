@@ -118,5 +118,65 @@ class TestGui(unittest.TestCase):
         self.assertNotEqual(gui.TEXT.lower(), "#ffffff", "kein reines Weiss")
 
 
+@unittest.skipUnless(TK_OK, "tkinter nicht verfuegbar")
+class TestGuiShrink(unittest.TestCase):
+    """Einzel-Export im GUI: zweites Feld leer -> nur kuerzen, mit Warnung."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="sd-gui-shrink-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        messages = H.convo(4) + [H.msg(104, "system", "Systemvorgabe"),
+                                 H.msg(105, "assistant", "Antwort")] 
+        self.source = H.write(self.tmp / "session.json", H.export(messages))
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"kein Display: {exc}")
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+        self.app = gui.SessionDeltaApp(self.root)
+        self.app.baseline_var.set(str(self.source))
+
+    def test_preview_shrink_shows_warning_and_writes_nothing(self):
+        before = H.snapshot(self.tmp)
+        self.app.select_profile("compact")
+        plan = self.app.preview()
+        self.assertIsNotNone(plan)
+        self.assertIn("kein Delta", self.app.last_render)
+        self.assertIn("Einzel-Export", self.app.last_render)
+        self.assertEqual(H.snapshot(self.tmp), before)
+        self.assertIn("Export kürzen", self.app.run_button.cget("text"))
+
+    def test_preview_shrink_rejects_full_profile(self):
+        self.app.select_profile("full")
+        self.assertIsNone(self.app.preview())
+        self.assertIn("kürzt nichts", self.app.last_render)
+
+    def test_execute_shrink_asks_with_warning_and_writes_compact_export(self):
+        self.app.select_profile("compact")
+        before = H.snapshot(self.tmp)
+        asked = []
+        self.app._confirm_shrink = lambda plan: (asked.append(plan), True)[1]
+        result = self.app.execute(confirm=True)
+        self.assertTrue(asked)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.out_path.name, "session.compact-v001.json")
+        self.assertEqual(H.snapshot(self.tmp)[self.source.name], before[self.source.name])
+        doc = json.loads(result.out_path.read_text(encoding="utf-8"))
+        self.assertEqual(doc["profile"], "compact")
+        self.assertEqual(doc["message_count"], len(doc["messages"]))
+        self.assertIn("Einzel-Export", self.app.last_render)
+        self.assertIn("kein Delta", self.app.last_render)
+        self.assertEqual(str(self.app.open_button["state"]), "normal")
+
+    def test_execute_shrink_declined_writes_nothing(self):
+        self.app.select_profile("compact")
+        before = H.snapshot(self.tmp)
+        self.app._confirm_shrink = lambda plan: False
+        self.assertIsNone(self.app.execute(confirm=True))
+        self.assertEqual(H.snapshot(self.tmp), before)
+        self.assertIn("nichts geschrieben", self.app.last_render)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

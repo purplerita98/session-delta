@@ -1,6 +1,6 @@
 # Profilgroessen auf echten Exportpaaren
 
-Grundlage: 11 zeitlich aufeinanderfolgende Exportpaare aus `D:\Open-Webui\session reports`.
+Grundlage: 11 zeitlich aufeinanderfolgende Exportpaare aus einem lokalen Exportordner.
 Gemessen wird die erzeugte Delta-Datei (JSON, UTF-8, eingerueckt).
 
 | Paar (Nachrichten) | neuer Export | Full | Audit | Compact |

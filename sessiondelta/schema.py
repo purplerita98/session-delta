@@ -133,7 +133,7 @@ def validate_export(doc: Any, context: str) -> Validation:
             result.warnings.append(
                 f"'message_count' ({doc['message_count']}) passt nicht zu messages ({len(messages)})"
             )
-        unknown_top = [k for k in doc if k not in HERMES_TOP_KEYS and k not in ("schema", "profile", "delta", "changed_messages", "removed_messages", "metadata_changed_messages", "tool_summary")]
+        unknown_top = [k for k in doc if k not in HERMES_TOP_KEYS and k not in ("schema", "profile", "derived_from", "delta", "changed_messages", "removed_messages", "metadata_changed_messages", "tool_summary")]
         if unknown_top:
             result.warnings.append(f"unbekannte Top-Level-Felder: {', '.join(unknown_top)}")
 

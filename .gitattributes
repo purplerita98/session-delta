@@ -1,0 +1,11 @@
+# Zeilenenden: im Repository LF, im Arbeitsbaum je nach Git-Einstellung.
+* text=auto
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binaeres nicht umwandeln
+*.exe binary
+*.png binary
+*.ico binary

@@ -52,8 +52,7 @@ def decode_strict(raw: bytes, path: Path) -> str:
         ) from None
 
 
-def load_json(path: Path):
-    raw = read_bytes(path)
+def parse_json_bytes(raw: bytes, path: Path):
     text = decode_strict(raw, path)
     try:
         return json.loads(text)
@@ -61,6 +60,10 @@ def load_json(path: Path):
         raise InputError(
             f"{path.name}: kein gueltiges JSON (Zeile {exc.lineno}, Spalte {exc.colno}: {exc.msg})"
         ) from None
+
+
+def load_json(path: Path):
+    return parse_json_bytes(read_bytes(path), path)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -161,6 +164,15 @@ def next_versioned_path(directory: Path, stem: str, tag: str, ext: str = ".json"
     return directory / f"{stem}.{tag}-v{number:03d}{ext}", number
 
 
+def base_stem(path: Path, tags: tuple[str, ...] = ()) -> str:
+    """Stamm fuer versionierte Ausgaben. Ein eigener Versions-Tag (audit, compact)
+    wird nicht mitgeschleppt: session.audit-v001.json kuerzen -> session.compact-v001.json."""
+    match = _VER_RE.match(path.name)
+    if match and match["tag"] in tags:
+        return match["stem"]
+    return path.stem
+
+
 @contextmanager
 def file_lock(path: Path):
     """Exklusive Sperre auf einer Datei - vom Betriebssystem verwaltet, also
@@ -223,13 +235,23 @@ def write_new_exclusive(path: Path, data: bytes) -> None:
         os.close(handle)
 
 
-def find_by_fingerprint(directory: Path, stem: str, tag: str, fingerprint: str) -> Path | None:
-    """Sucht ein bereits geschriebenes Delta mit identischem Fingerprint."""
-    for _, path in existing_versions(directory, stem, tag, "json"):
+def find_by_fingerprint(directory: Path, tag: str, fingerprint: str) -> Path | None:
+    """Sucht ein bereits geschriebenes Delta mit identischem Fingerprint.
+
+    Die Zuordnung leistet allein der Inhalt (Fingerprint ueber beide Datei-Hashes,
+    Zaehler und Schluessel), nicht Ablage oder Dateiname: auch ein vorhandenes
+    Delta unter fremdem Namen im Ordner der Basis wird gefunden.
+    """
+    if not directory.is_dir():
+        return None
+    for entry in sorted(directory.iterdir()):
+        match = _VER_RE.match(entry.name)
+        if not match or match["tag"] != tag or match["ext"].lower() != "json":
+            continue
         try:
-            doc = load_json(path)
+            doc = load_json(entry)
         except (InputError, OSError):
             continue
         if isinstance(doc, dict) and (doc.get("delta") or {}).get("fingerprint") == fingerprint:
-            return path
+            return entry
     return None

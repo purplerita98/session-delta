@@ -1,6 +1,9 @@
 """Misst die tatsaechlichen Dateigroessen der drei Profile auf echten Paaren.
 
-Aufruf:  py -3.13 measure.py [--json PFAD] [--md PFAD]
+Aufruf:  py -3.13 _tools/measure.py ORDNER [--json PFAD] [--md PFAD]
+
+ORDNER enthaelt Export-JSONs; Paare werden ueber session_id und exported_at
+gebildet. Es gibt keinen Standardpfad: die Quelle muss immer genannt werden.
 """
 
 from __future__ import annotations
@@ -12,18 +15,15 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sessiondelta.pipeline import Options, analyze
-import os
-
-REAL_DIR = Path(os.environ.get(\"SESSIONDELTA_REAL_DIR"\)/session reports")
 
 
-def pairs():
+def pairs(source: Path):
     by_session = defaultdict(list)
-    artifacts = (".delta-v", ".baseline-v", ".delta-journal", ".delta-lock")
-    for name in sorted(glob.glob(str(REAL_DIR / "*.json"))):
+    artifacts = (".delta-v", ".baseline-v", ".delta-journal", ".delta-lock", ".audit-v", ".compact-v")
+    for name in sorted(glob.glob(str(Path(source) / "*.json"))):
         if any(marker in Path(name).name for marker in artifacts):
             continue
         doc = json.loads(Path(name).read_text(encoding="utf-8"))
@@ -36,14 +36,18 @@ def pairs():
     return sorted(out, key=lambda x: (x[1][0], x[2][0]))
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Profilgroessen auf echten Exportpaaren messen.")
+    parser.add_argument("quelle", help="Ordner mit Export-JSONs (Pflicht; Paare je session_id und exported_at)")
     parser.add_argument("--json")
     parser.add_argument("--md")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    source = Path(args.quelle)
+    if not source.is_dir():
+        parser.error(f"Quellordner nicht gefunden: {source}")
 
     rows = []
-    for index, (session_id, first, second) in enumerate(pairs()):
+    for index, (session_id, first, second) in enumerate(pairs(source)):
         plan = analyze(first[1], second[1], Options(profile="audit"))
         if plan.nothing_to_do:
             continue
@@ -67,7 +71,7 @@ def main() -> int:
     lines = [
         "# Profilgroessen auf echten Exportpaaren",
         "",
-        f"Grundlage: {len(rows)} zeitlich aufeinanderfolgende Exportpaare aus `{REAL_DIR}`.",
+        f"Grundlage: {len(rows)} zeitlich aufeinanderfolgende Exportpaare aus `{source}`.",
         "Gemessen wird die erzeugte Delta-Datei (JSON, UTF-8, eingerueckt).",
         "",
         "| Paar (Nachrichten) | neuer Export | Full | Audit | Compact |",
